@@ -9,7 +9,7 @@ import {
   Loader2,
   Wallet,
 } from "lucide-react";
-import { parseUnits } from "viem";
+import { formatUnits, parseUnits } from "viem";
 import { useAccount, useConfig } from "wagmi";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -31,7 +31,9 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { FieldTooltip } from "@/components/shared/FieldTooltip";
+import { BalanceLine } from "@/components/shared/BalanceLine";
 import { ConnectModal } from "@/components/wallet/ConnectModal";
+import { exceedsBalance, useTokenBalance } from "@/hooks/useTokenBalance";
 import { ensureLifiConfig, LIFI_INTEGRATOR } from "@/lib/lifi/sdk";
 import {
   EASY_CHAINS,
@@ -195,8 +197,21 @@ function SwapForm({
 
   const quote = quoteQuery.data;
 
+  // What the wallet holds of the "pay" token, so we never send the user into a
+  // transaction they can't afford. Shared across every protocol panel.
+  const balanceQuery = useTokenBalance({
+    token: fromTokenAddr,
+    chainId: fromChainId,
+    enabled: phase === "form",
+  });
+  const insufficientBalance = exceedsBalance(
+    debouncedAmount,
+    fromToken?.decimals,
+    balanceQuery.data,
+  );
+
   async function handleSwap() {
-    if (!quote) return;
+    if (!quote || insufficientBalance) return;
     setPhase("executing");
     setExecError(null);
     setLiveRoute(null);
@@ -236,17 +251,32 @@ function SwapForm({
       <CardContent className="space-y-3">
         {/* You pay */}
         <TokenPanel label="You pay">
-          <input
-            inputMode="decimal"
-            placeholder="0"
-            value={amount}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (/^\d*\.?\d*$/.test(v)) setAmount(v);
-            }}
-            aria-label="Amount to pay"
-            className="w-full bg-transparent text-3xl font-semibold tabular-nums outline-none placeholder:text-muted-foreground/40"
-          />
+          <div className="min-w-0 flex-1">
+            <input
+              inputMode="decimal"
+              placeholder="0"
+              value={amount}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (/^\d*\.?\d*$/.test(v)) setAmount(v);
+              }}
+              aria-label="Amount to pay"
+              className="w-full bg-transparent text-3xl font-semibold tabular-nums outline-none placeholder:text-muted-foreground/40"
+            />
+            <BalanceLine
+              show={Boolean(address) && Boolean(fromToken)}
+              isLoading={balanceQuery.isLoading}
+              balance={balanceQuery.data}
+              decimals={fromToken?.decimals}
+              symbol={fromToken?.symbol}
+              insufficient={insufficientBalance}
+              onMax={() =>
+                fromToken &&
+                balanceQuery.data !== undefined &&
+                setAmount(formatUnits(balanceQuery.data, fromToken.decimals))
+              }
+            />
+          </div>
           <TokenChainPicker
             tokens={tokens}
             chainId={fromChainId}
@@ -295,6 +325,8 @@ function SwapForm({
           sameToken={sameToken}
           hasAmount={validAmount}
           connected={Boolean(address)}
+          insufficientBalance={insufficientBalance}
+          fromToken={fromToken}
         />
 
         <PrimaryButton
@@ -304,6 +336,8 @@ function SwapForm({
           quoteLoading={quoteQuery.isFetching}
           quoteReady={Boolean(quote)}
           quoteError={quoteQuery.isError}
+          insufficientBalance={insufficientBalance}
+          fromToken={fromToken}
           onConnect={onConnect}
           onSwap={handleSwap}
         />
@@ -394,6 +428,8 @@ function QuoteSummary({
   sameToken,
   hasAmount,
   connected,
+  insufficientBalance,
+  fromToken,
 }: {
   loading: boolean;
   quote?: LiFiStep;
@@ -402,6 +438,8 @@ function QuoteSummary({
   sameToken: boolean;
   hasAmount: boolean;
   connected: boolean;
+  insufficientBalance: boolean;
+  fromToken?: Token;
 }) {
   if (sameToken) {
     return (
@@ -413,6 +451,14 @@ function QuoteSummary({
   }
   if (!hasAmount) {
     return <Hint>Type an amount above to see what you&apos;ll get.</Hint>;
+  }
+  if (insufficientBalance) {
+    return (
+      <Hint>
+        You don&apos;t have enough {fromToken?.symbol ?? "of that coin"} for
+        this. Lower the amount or top up your wallet.
+      </Hint>
+    );
   }
   if (loading) {
     return <Hint>Finding you the best price…</Hint>;
@@ -463,6 +509,8 @@ function PrimaryButton({
   quoteLoading,
   quoteReady,
   quoteError,
+  insufficientBalance,
+  fromToken,
   onConnect,
   onSwap,
 }: {
@@ -472,6 +520,8 @@ function PrimaryButton({
   quoteLoading: boolean;
   quoteReady: boolean;
   quoteError: boolean;
+  insufficientBalance: boolean;
+  fromToken?: Token;
   onConnect: () => void;
   onSwap: () => void;
 }) {
@@ -487,6 +537,15 @@ function PrimaryButton({
     return (
       <Button className="w-full" size="lg" disabled>
         Enter an amount
+      </Button>
+    );
+  }
+  // Gate signing on balance before we even look at the quote — never offer a
+  // swap the wallet can't fund.
+  if (insufficientBalance) {
+    return (
+      <Button className="w-full" size="lg" disabled>
+        Not enough {fromToken?.symbol ?? "balance"}
       </Button>
     );
   }

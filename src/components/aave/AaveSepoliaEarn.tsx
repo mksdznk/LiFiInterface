@@ -9,7 +9,7 @@ import {
   Sparkles,
   Wallet,
 } from "lucide-react";
-import { parseUnits } from "viem";
+import { formatUnits, parseUnits } from "viem";
 import {
   useAccount,
   useChainId,
@@ -30,7 +30,9 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { FieldTooltip } from "@/components/shared/FieldTooltip";
 import { TestnetToggle } from "@/components/shared/TestnetToggle";
+import { BalanceLine } from "@/components/shared/BalanceLine";
 import { ConnectModal } from "@/components/wallet/ConnectModal";
+import { exceedsBalance, useTokenBalance } from "@/hooks/useTokenBalance";
 import {
   AAVE_SEPOLIA_CHAIN_ID,
   AAVE_SEPOLIA_POOL,
@@ -71,8 +73,20 @@ export function AaveSepoliaEarn() {
   const yearlyEarnings =
     validAmount && selected ? (amountNumber * selected.apy) / 100 : 0;
 
+  // Check the wallet's balance of the test coin before any signing.
+  const balanceQuery = useTokenBalance({
+    token: selected?.asset,
+    chainId: AAVE_SEPOLIA_CHAIN_ID,
+    enabled: phase === "form",
+  });
+  const insufficientBalance = exceedsBalance(
+    amount,
+    selected?.decimals,
+    balanceQuery.data,
+  );
+
   async function handleSupply() {
-    if (!selected || !address || !validAmount) return;
+    if (!selected || !address || !validAmount || insufficientBalance) return;
     setPhase("working");
     setTxHash(null);
     try {
@@ -233,11 +247,29 @@ export function AaveSepoliaEarn() {
                 {selected?.symbol ?? ""}
               </span>
             </div>
+            <BalanceLine
+              show={Boolean(address) && Boolean(selected)}
+              isLoading={balanceQuery.isLoading}
+              balance={balanceQuery.data}
+              decimals={selected?.decimals}
+              symbol={selected?.symbol}
+              insufficient={insufficientBalance}
+              onMax={() =>
+                selected &&
+                balanceQuery.data !== undefined &&
+                setAmount(formatUnits(balanceQuery.data, selected.decimals))
+              }
+            />
           </div>
 
           {/* Plain-language earnings */}
           <div className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
-            {selected && validAmount ? (
+            {insufficientBalance ? (
+              <p className="text-destructive">
+                Not enough {selected?.symbol ?? "of that coin"} — grab some from
+                the Aave faucet first, or lower the amount.
+              </p>
+            ) : selected && validAmount ? (
               <p>
                 You&apos;ll earn about{" "}
                 <span className="font-medium">{selected.apy.toFixed(2)}%</span> per
@@ -263,10 +295,14 @@ export function AaveSepoliaEarn() {
             <Button
               size="lg"
               className="w-full"
-              disabled={!validAmount || !selected}
+              disabled={!validAmount || !selected || insufficientBalance}
               onClick={handleSupply}
             >
-              {validAmount ? "Deposit" : "Enter an amount"}
+              {!validAmount
+                ? "Enter an amount"
+                : insufficientBalance
+                  ? `Not enough ${selected?.symbol ?? ""}`
+                  : "Deposit"}
             </Button>
           )}
 

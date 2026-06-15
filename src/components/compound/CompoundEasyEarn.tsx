@@ -9,7 +9,7 @@ import {
   Sparkles,
   Wallet,
 } from "lucide-react";
-import { parseUnits } from "viem";
+import { formatUnits, parseUnits } from "viem";
 import { arbitrum, base, mainnet, polygon, avalancheFuji, hardhat, linea, mantle, optimism, ronin, scroll, sepolia, unichain } from "viem/chains";
 import {
   useAccount,
@@ -31,7 +31,9 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { FieldTooltip } from "@/components/shared/FieldTooltip";
 import { TestnetToggle } from "@/components/shared/TestnetToggle";
+import { BalanceLine } from "@/components/shared/BalanceLine";
 import { ConnectModal } from "@/components/wallet/ConnectModal";
+import { exceedsBalance, useTokenBalance } from "@/hooks/useTokenBalance";
 import { cometAbi, erc20Abi } from "@/lib/compound/markets";
 import { useTestnetMode } from "@/hooks/useTestnetMode";
 import {
@@ -91,8 +93,20 @@ export function CompoundEasyEarn() {
   const yearlyEarnings =
     validAmount && market ? (amountNumber * market.apy) / 100 : 0;
 
+  // Check the wallet holds enough of the deposit coin before any signing.
+  const balanceQuery = useTokenBalance({
+    token: market?.baseToken,
+    chainId: market?.chainId,
+    enabled: phase === "form",
+  });
+  const insufficientBalance = exceedsBalance(
+    amount,
+    market?.decimals,
+    balanceQuery.data,
+  );
+
   async function handleSupply() {
-    if (!market || !address || !validAmount) return;
+    if (!market || !address || !validAmount || insufficientBalance) return;
     setPhase("working");
     setTxHash(null);
     try {
@@ -262,11 +276,29 @@ export function CompoundEasyEarn() {
                 {market?.symbol}
               </span>
             </div>
+            <BalanceLine
+              show={Boolean(address) && Boolean(market)}
+              isLoading={balanceQuery.isLoading}
+              balance={balanceQuery.data}
+              decimals={market?.decimals}
+              symbol={market?.symbol}
+              insufficient={insufficientBalance}
+              onMax={() =>
+                market &&
+                balanceQuery.data !== undefined &&
+                setAmount(formatUnits(balanceQuery.data, market.decimals))
+              }
+            />
           </Field>
 
           {/* Plain-language earnings */}
           <div className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
-            {market ? (
+            {insufficientBalance ? (
+              <p className="text-destructive">
+                You don&apos;t have enough {market?.symbol ?? "of that coin"} for
+                this deposit. Lower the amount or top up your wallet.
+              </p>
+            ) : market ? (
               validAmount ? (
                 <p>
                   At today&apos;s rate of{" "}
@@ -306,10 +338,14 @@ export function CompoundEasyEarn() {
             <Button
               size="lg"
               className="w-full"
-              disabled={!market || !validAmount}
+              disabled={!market || !validAmount || insufficientBalance}
               onClick={handleSupply}
             >
-              {validAmount ? `Deposit ${market?.symbol ?? ""}` : "Enter an amount"}
+              {!validAmount
+                ? "Enter an amount"
+                : insufficientBalance
+                  ? `Not enough ${market?.symbol ?? ""}`
+                  : `Deposit ${market?.symbol ?? ""}`}
             </Button>
           )}
 

@@ -26,6 +26,9 @@ import { ConnectModal } from "@/components/wallet/ConnectModal";
 import type { SupportedChainId } from "@/lib/wagmi";
 import { TokenCombobox } from "@/components/shared/TokenCombobox";
 import { FieldTooltip } from "@/components/shared/FieldTooltip";
+import { BalanceLine } from "@/components/shared/BalanceLine";
+import { exceedsBalance, useTokenBalance } from "@/hooks/useTokenBalance";
+import { formatUnits } from "viem";
 import {
   curve,
   CURVE_NETWORKS,
@@ -118,6 +121,18 @@ export function CurveEasySwap() {
     queryFn: () => getCurveExpected(chainId, fromAddr!, toAddr!, debouncedAmount),
   });
 
+  // Never offer a swap the wallet can't fund: check the "pay" token balance.
+  const balanceQuery = useTokenBalance({
+    token: fromAddr,
+    chainId,
+    enabled: phase === "form",
+  });
+  const insufficientBalance = exceedsBalance(
+    debouncedAmount,
+    fromToken?.decimals,
+    balanceQuery.data,
+  );
+
   function changeNetwork(id: number) {
     setChainId(id as SupportedChainId);
     setFromOverride(null);
@@ -129,7 +144,14 @@ export function CurveEasySwap() {
   }
 
   async function handleSwap() {
-    if (!isConnected || !fromToken || !toToken || !validAmount || sameToken)
+    if (
+      !isConnected ||
+      !fromToken ||
+      !toToken ||
+      !validAmount ||
+      sameToken ||
+      insufficientBalance
+    )
       return;
     setPhase("working");
     setTxHash(null);
@@ -215,16 +237,31 @@ export function CurveEasySwap() {
 
           {/* You pay */}
           <TokenPanel label="You pay">
-            <input
-              inputMode="decimal"
-              placeholder="0"
-              value={amount}
-              onChange={(e) => {
-                if (/^\d*\.?\d*$/.test(e.target.value)) setAmount(e.target.value);
-              }}
-              aria-label="Amount to pay"
-              className="w-full bg-transparent text-3xl font-semibold tabular-nums outline-none placeholder:text-muted-foreground/40"
-            />
+            <div className="min-w-0 flex-1">
+              <input
+                inputMode="decimal"
+                placeholder="0"
+                value={amount}
+                onChange={(e) => {
+                  if (/^\d*\.?\d*$/.test(e.target.value)) setAmount(e.target.value);
+                }}
+                aria-label="Amount to pay"
+                className="w-full bg-transparent text-3xl font-semibold tabular-nums outline-none placeholder:text-muted-foreground/40"
+              />
+              <BalanceLine
+                show={isConnected && Boolean(fromToken)}
+                isLoading={balanceQuery.isLoading}
+                balance={balanceQuery.data}
+                decimals={fromToken?.decimals}
+                symbol={fromToken?.symbol}
+                insufficient={insufficientBalance}
+                onMax={() =>
+                  fromToken &&
+                  balanceQuery.data !== undefined &&
+                  setAmount(formatUnits(balanceQuery.data, fromToken.decimals))
+                }
+              />
+            </div>
             <TokenCombobox
               tokens={tokens}
               value={fromAddr}
@@ -272,6 +309,7 @@ export function CurveEasySwap() {
             error={quote.isError}
             sameToken={sameToken}
             hasAmount={validAmount}
+            insufficient={insufficientBalance}
             fromSymbol={fromToken?.symbol}
             toSymbol={toToken?.symbol}
             amount={debouncedAmount}
@@ -290,16 +328,20 @@ export function CurveEasySwap() {
             <Button
               size="lg"
               className="w-full"
-              disabled={sameToken || !validAmount || !quote.data}
+              disabled={
+                sameToken || !validAmount || !quote.data || insufficientBalance
+              }
               onClick={handleSwap}
             >
               {sameToken
                 ? "Pick two different coins"
                 : !validAmount
                   ? "Enter an amount"
-                  : quote.isFetching
-                    ? "Getting your best price…"
-                    : "Swap now"}
+                  : insufficientBalance
+                    ? `Not enough ${fromToken?.symbol ?? "balance"}`
+                    : quote.isFetching
+                      ? "Getting your best price…"
+                      : "Swap now"}
             </Button>
           )}
 
@@ -336,6 +378,7 @@ function QuoteSummary({
   error,
   sameToken,
   hasAmount,
+  insufficient,
   fromSymbol,
   toSymbol,
   amount,
@@ -346,6 +389,7 @@ function QuoteSummary({
   error: boolean;
   sameToken: boolean;
   hasAmount: boolean;
+  insufficient: boolean;
   fromSymbol?: string;
   toSymbol?: string;
   amount: string;
@@ -354,6 +398,13 @@ function QuoteSummary({
   if (sameToken) return <Hint>Pick two different coins to swap between.</Hint>;
   if (!hasAmount)
     return <Hint>Type an amount above to see what you&apos;ll get.</Hint>;
+  if (insufficient)
+    return (
+      <Hint>
+        You don&apos;t have enough {fromSymbol ?? "of that coin"} for this. Lower
+        the amount or top up your wallet.
+      </Hint>
+    );
   if (loading) return <Hint>Finding you the best price on Curve…</Hint>;
   if (error || !output)
     return <Hint>We couldn&apos;t find a route for those coins right now.</Hint>;

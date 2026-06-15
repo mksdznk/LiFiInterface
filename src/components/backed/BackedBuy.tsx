@@ -10,7 +10,7 @@ import {
   TrendingUp,
   Wallet,
 } from "lucide-react";
-import { parseUnits } from "viem";
+import { formatUnits, parseUnits } from "viem";
 import { useAccount, useChainId, useConfig, useSwitchChain } from "wagmi";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -32,7 +32,9 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { TokenCombobox } from "@/components/shared/TokenCombobox";
 import { FieldTooltip } from "@/components/shared/FieldTooltip";
+import { BalanceLine } from "@/components/shared/BalanceLine";
 import { ConnectModal } from "@/components/wallet/ConnectModal";
+import { exceedsBalance, useTokenBalance } from "@/hooks/useTokenBalance";
 import { ensureLifiConfig, LIFI_INTEGRATOR } from "@/lib/lifi/sdk";
 import {
   deriveExecutionStatus,
@@ -195,8 +197,16 @@ function BuyForm({
       : 0;
   const pricePerShare = shares > 0 ? amountNumber / shares : 0;
 
+  // Never offer a buy the wallet can't fund: check the USDC balance up front.
+  const balanceQuery = useTokenBalance({
+    token: pay?.address,
+    chainId,
+    enabled: phase === "form",
+  });
+  const insufficientBalance = exceedsBalance(amount, pay?.decimals, balanceQuery.data);
+
   async function handleBuy() {
-    if (!quote) return;
+    if (!quote || insufficientBalance) return;
     setPhase("executing");
     setExecError(null);
     setLiveRoute(null);
@@ -305,6 +315,19 @@ function BuyForm({
               {pay?.symbol ?? "USDC"}
             </span>
           </div>
+          <BalanceLine
+            show={Boolean(address) && Boolean(pay)}
+            isLoading={balanceQuery.isLoading}
+            balance={balanceQuery.data}
+            decimals={pay?.decimals}
+            symbol={pay?.symbol}
+            insufficient={insufficientBalance}
+            onMax={() =>
+              pay &&
+              balanceQuery.data !== undefined &&
+              setAmount(formatUnits(balanceQuery.data, pay.decimals))
+            }
+          />
         </div>
 
         {/* Plain-language quote / hints */}
@@ -313,6 +336,8 @@ function BuyForm({
           hasAmount={validAmount}
           loading={quoteQuery.isFetching}
           noRoute={noRoute}
+          insufficient={insufficientBalance}
+          paySymbol={pay?.symbol}
           pricePerShare={pricePerShare}
           quote={quote}
           stock={stock}
@@ -325,6 +350,8 @@ function BuyForm({
           quoteLoading={quoteQuery.isFetching}
           quoteReady={Boolean(quote)}
           noRoute={noRoute}
+          insufficient={insufficientBalance}
+          paySymbol={pay?.symbol}
           onConnect={onConnect}
           onBuy={handleBuy}
         />
@@ -343,6 +370,8 @@ function QuoteSummary({
   hasAmount,
   loading,
   noRoute,
+  insufficient,
+  paySymbol,
   pricePerShare,
   quote,
   stock,
@@ -352,6 +381,8 @@ function QuoteSummary({
   hasAmount: boolean;
   loading: boolean;
   noRoute: boolean;
+  insufficient: boolean;
+  paySymbol?: string;
   pricePerShare: number;
   quote?: LiFiStep;
   stock?: XStock;
@@ -360,6 +391,13 @@ function QuoteSummary({
   if (!connected) return <Hint>Connect your wallet to see live prices.</Hint>;
   if (!hasAmount)
     return <Hint>Type a dollar amount to see how many shares you&apos;ll get.</Hint>;
+  if (insufficient)
+    return (
+      <Hint>
+        You don&apos;t have enough {paySymbol ?? "USDC"} for this. Lower the
+        amount or top up your wallet.
+      </Hint>
+    );
   if (loading) return <Hint>Finding you the best price…</Hint>;
 
   if (noRoute && stock) {
@@ -432,6 +470,8 @@ function PrimaryButton({
   quoteLoading,
   quoteReady,
   noRoute,
+  insufficient,
+  paySymbol,
   onConnect,
   onBuy,
 }: {
@@ -440,6 +480,8 @@ function PrimaryButton({
   quoteLoading: boolean;
   quoteReady: boolean;
   noRoute: boolean;
+  insufficient: boolean;
+  paySymbol?: string;
   onConnect: () => void;
   onBuy: () => void;
 }) {
@@ -455,6 +497,13 @@ function PrimaryButton({
     return (
       <Button className="w-full" size="lg" disabled>
         Enter an amount
+      </Button>
+    );
+  }
+  if (insufficient) {
+    return (
+      <Button className="w-full" size="lg" disabled>
+        Not enough {paySymbol ?? "USDC"}
       </Button>
     );
   }

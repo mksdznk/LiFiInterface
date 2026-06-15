@@ -9,6 +9,7 @@ import {
   Sparkles,
   Wallet,
 } from "lucide-react";
+import { formatUnits } from "viem";
 import { useAccount, useWalletClient } from "wagmi";
 import {
   AaveClient,
@@ -35,7 +36,9 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { FieldTooltip } from "@/components/shared/FieldTooltip";
 import { TestnetToggle } from "@/components/shared/TestnetToggle";
+import { BalanceLine } from "@/components/shared/BalanceLine";
 import { ConnectModal } from "@/components/wallet/ConnectModal";
+import { exceedsBalance, useTokenBalance } from "@/hooks/useTokenBalance";
 import { useTestnetMode } from "@/hooks/useTestnetMode";
 import { AaveSepoliaEarn } from "./AaveSepoliaEarn";
 
@@ -125,6 +128,21 @@ function EarnUI() {
   const validAmount = /^\d*\.?\d*$/.test(amount) && amountNumber > 0;
   const yearlyEarnings = validAmount ? (amountNumber * apy) / 100 : 0;
 
+  // Read the wallet's balance of the deposit coin so we never start a supply
+  // it can't cover. Token address/decimals come from the SDK reserve; if the
+  // shape can't be resolved the check simply stays off (never wrongly blocks).
+  const { address: payToken, decimals: payDecimals } = underlyingToken(selected);
+  const balanceQuery = useTokenBalance({
+    token: payToken,
+    chainId: activeChainId,
+    enabled: phase === "form",
+  });
+  const insufficientBalance = exceedsBalance(
+    amount,
+    payDecimals,
+    balanceQuery.data,
+  );
+
   // Send the SDK's execution plan through the connected wallet. A supply can
   // arrive as a direct transaction, an ERC-20 approval, or a pre-action step;
   // each branch forwards the matching transaction to the wallet, per the Aave
@@ -148,7 +166,7 @@ function EarnUI() {
   });
 
   async function handleSupply() {
-    if (!selected || !address || !validAmount) return;
+    if (!selected || !address || !validAmount || insufficientBalance) return;
     setPhase("supplying");
     setStatusMsg("Confirm the deposit in your wallet…");
     setTxHash(null);
@@ -318,11 +336,29 @@ function EarnUI() {
                 {symbol}
               </span>
             </div>
+            <BalanceLine
+              show={Boolean(address) && Boolean(selected)}
+              isLoading={balanceQuery.isLoading}
+              balance={balanceQuery.data}
+              decimals={payDecimals}
+              symbol={symbol}
+              insufficient={insufficientBalance}
+              onMax={() =>
+                payDecimals !== undefined &&
+                balanceQuery.data !== undefined &&
+                setAmount(formatUnits(balanceQuery.data, payDecimals))
+              }
+            />
           </Field>
 
           {/* Plain-language earnings */}
           <div className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
-            {selected ? (
+            {insufficientBalance ? (
+              <p className="text-destructive">
+                You don&apos;t have enough {symbol ?? "of that coin"} for this
+                deposit. Lower the amount or top up your wallet.
+              </p>
+            ) : selected ? (
               validAmount ? (
                 <p>
                   At today&apos;s rate of{" "}
@@ -362,10 +398,14 @@ function EarnUI() {
             <Button
               size="lg"
               className="w-full"
-              disabled={!selected || !validAmount}
+              disabled={!selected || !validAmount || insufficientBalance}
               onClick={handleSupply}
             >
-              {validAmount ? `Deposit ${symbol ?? ""}` : "Enter an amount"}
+              {!validAmount
+                ? "Enter an amount"
+                : insufficientBalance
+                  ? `Not enough ${symbol ?? ""}`
+                  : `Deposit ${symbol ?? ""}`}
             </Button>
           )}
 
@@ -482,6 +522,24 @@ function apyOf(reserve: any): number {
   if (apy == null) return 0;
   if (typeof apy.toApproximateNumber === "function") return apy.toApproximateNumber();
   return parseFloat(String(apy)) || 0;
+}
+
+// The underlying ERC-20's on-chain address and decimals, read defensively from
+// the SDK reserve (the shape varies by SDK version, so we check the likely
+// spots). Returns undefined fields when they can't be found, which keeps the
+// balance check fail-open rather than wrongly blocking a deposit.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function underlyingToken(reserve: any): {
+  address?: string;
+  decimals?: number;
+} {
+  const u = reserve?.asset?.underlying;
+  const address = u?.address ?? u?.info?.address;
+  const decimals = u?.decimals ?? u?.info?.decimals;
+  return {
+    address: typeof address === "string" ? address : undefined,
+    decimals: typeof decimals === "number" ? decimals : undefined,
+  };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

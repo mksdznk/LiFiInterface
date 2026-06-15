@@ -16,6 +16,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConnectModal } from "@/components/wallet/ConnectModal";
 import { TestnetToggle } from "@/components/shared/TestnetToggle";
+import { BalanceLine } from "@/components/shared/BalanceLine";
+import { exceedsBalance, useTokenBalance } from "@/hooks/useTokenBalance";
 import { useTestnetMode } from "@/hooks/useTestnetMode";
 import {
   getLidoApr,
@@ -25,6 +27,9 @@ import {
 } from "@/lib/lido/sdk";
 
 type Phase = "form" | "working" | "done" | "error";
+
+// You stake the native coin, so balance is read via the native sentinel.
+const NATIVE_ETH = "0x0000000000000000000000000000000000000000";
 
 /**
  * Lido liquid staking, made simple: deposit ETH and receive stETH that earns
@@ -58,8 +63,19 @@ export function LidoStake() {
   const yearlyEarnings =
     validAmount && apr != null ? (amountNumber * apr) / 100 : 0;
 
+  // Check the wallet's ETH balance before staking so we never start a stake it
+  // can't cover. (No "Max" — ETH is the gas token, so spending it all would
+  // leave nothing to pay fees.)
+  const balanceQuery = useTokenBalance({
+    token: NATIVE_ETH,
+    chainId: network.chainId,
+    enabled: phase === "form",
+  });
+  const insufficientBalance = exceedsBalance(amount, 18, balanceQuery.data);
+
   async function handleStake() {
-    if (!isConnected || !walletClient || !validAmount) return;
+    if (!isConnected || !walletClient || !validAmount || insufficientBalance)
+      return;
     setPhase("working");
     setTxHash(null);
     try {
@@ -144,11 +160,24 @@ export function LidoStake() {
                 ETH
               </span>
             </div>
+            <BalanceLine
+              show={isConnected}
+              isLoading={balanceQuery.isLoading}
+              balance={balanceQuery.data}
+              decimals={18}
+              symbol="ETH"
+              insufficient={insufficientBalance}
+            />
           </div>
 
           {/* Plain-language earnings */}
           <div className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
-            {aprQuery.isPending ? (
+            {insufficientBalance ? (
+              <p className="text-destructive">
+                You don&apos;t have enough ETH for this. Lower the amount or top
+                up your wallet.
+              </p>
+            ) : aprQuery.isPending ? (
               <p className="text-muted-foreground">Loading today&apos;s rate…</p>
             ) : apr == null ? (
               <p className="text-muted-foreground">
@@ -194,10 +223,14 @@ export function LidoStake() {
             <Button
               size="lg"
               className="w-full"
-              disabled={!validAmount || !walletClient}
+              disabled={!validAmount || !walletClient || insufficientBalance}
               onClick={handleStake}
             >
-              {validAmount ? "Stake ETH" : "Enter an amount"}
+              {!validAmount
+                ? "Enter an amount"
+                : insufficientBalance
+                  ? "Not enough ETH"
+                  : "Stake ETH"}
             </Button>
           )}
 

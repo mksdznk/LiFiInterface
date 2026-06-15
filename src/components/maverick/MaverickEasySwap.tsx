@@ -33,6 +33,8 @@ import {
 import { ConnectModal } from "@/components/wallet/ConnectModal";
 import { TokenCombobox } from "@/components/shared/TokenCombobox";
 import { FieldTooltip } from "@/components/shared/FieldTooltip";
+import { BalanceLine } from "@/components/shared/BalanceLine";
+import { exceedsBalance, useTokenBalance } from "@/hooks/useTokenBalance";
 import type { SupportedChainId } from "@/lib/wagmi";
 import {
   erc20Abi,
@@ -196,6 +198,18 @@ export function MaverickEasySwap() {
       ? Number(formatUnits(quote.data, toToken.decimals))
       : undefined;
 
+  // Never offer a swap the wallet can't fund: check the "pay" token balance.
+  const balanceQuery = useTokenBalance({
+    token: fromToken?.address,
+    chainId,
+    enabled: phase === "form",
+  });
+  const insufficientBalance = exceedsBalance(
+    debouncedAmount,
+    fromToken?.decimals,
+    balanceQuery.data,
+  );
+
   function changeNetwork(id: number) {
     setChainId(id as SupportedChainId);
     setFromOverride(null);
@@ -208,7 +222,7 @@ export function MaverickEasySwap() {
 
   async function handleSwap() {
     if (!isConnected || !address || !pool || !fromToken || !validAmount) return;
-    if (quote.data == null || !contracts) return;
+    if (quote.data == null || !contracts || insufficientBalance) return;
     setPhase("working");
     setTxHash(null);
     try {
@@ -319,16 +333,31 @@ export function MaverickEasySwap() {
 
           {/* You pay */}
           <TokenPanel label="You pay">
-            <input
-              inputMode="decimal"
-              placeholder="0"
-              value={amount}
-              onChange={(e) => {
-                if (/^\d*\.?\d*$/.test(e.target.value)) setAmount(e.target.value);
-              }}
-              aria-label="Amount to pay"
-              className="w-full bg-transparent text-3xl font-semibold tabular-nums outline-none placeholder:text-muted-foreground/40"
-            />
+            <div className="min-w-0 flex-1">
+              <input
+                inputMode="decimal"
+                placeholder="0"
+                value={amount}
+                onChange={(e) => {
+                  if (/^\d*\.?\d*$/.test(e.target.value)) setAmount(e.target.value);
+                }}
+                aria-label="Amount to pay"
+                className="w-full bg-transparent text-3xl font-semibold tabular-nums outline-none placeholder:text-muted-foreground/40"
+              />
+              <BalanceLine
+                show={Boolean(address) && Boolean(fromToken)}
+                isLoading={balanceQuery.isLoading}
+                balance={balanceQuery.data}
+                decimals={fromToken?.decimals}
+                symbol={fromToken?.symbol}
+                insufficient={insufficientBalance}
+                onMax={() =>
+                  fromToken &&
+                  balanceQuery.data !== undefined &&
+                  setAmount(formatUnits(balanceQuery.data, fromToken.decimals))
+                }
+              />
+            </div>
             <TokenCombobox
               tokens={tokens}
               value={fromAddr}
@@ -379,6 +408,7 @@ export function MaverickEasySwap() {
             error={quote.isError}
             hasPool={!!pool}
             hasAmount={validAmount}
+            insufficient={insufficientBalance}
             fromSymbol={fromToken?.symbol}
             toSymbol={toToken?.symbol}
             amount={debouncedAmount}
@@ -397,16 +427,20 @@ export function MaverickEasySwap() {
             <Button
               size="lg"
               className="w-full"
-              disabled={!pool || !validAmount || quote.data == null}
+              disabled={
+                !pool || !validAmount || quote.data == null || insufficientBalance
+              }
               onClick={handleSwap}
             >
               {!validAmount
                 ? "Enter an amount"
                 : !pool
                   ? "Pick coins with a pool"
-                  : quote.isFetching
-                    ? "Getting your best price…"
-                    : "Swap now"}
+                  : insufficientBalance
+                    ? `Not enough ${fromToken?.symbol ?? "balance"}`
+                    : quote.isFetching
+                      ? "Getting your best price…"
+                      : "Swap now"}
             </Button>
           )}
 
@@ -443,6 +477,7 @@ function QuoteSummary({
   error,
   hasPool,
   hasAmount,
+  insufficient,
   fromSymbol,
   toSymbol,
   amount,
@@ -453,6 +488,7 @@ function QuoteSummary({
   error: boolean;
   hasPool: boolean;
   hasAmount: boolean;
+  insufficient: boolean;
   fromSymbol?: string;
   toSymbol?: string;
   amount: string;
@@ -462,6 +498,13 @@ function QuoteSummary({
     return <Hint>These two coins don&apos;t share a pool. Try another pair.</Hint>;
   if (!hasAmount)
     return <Hint>Type an amount above to see what you&apos;ll get.</Hint>;
+  if (insufficient)
+    return (
+      <Hint>
+        You don&apos;t have enough {fromSymbol ?? "of that coin"} for this. Lower
+        the amount or top up your wallet.
+      </Hint>
+    );
   if (loading) return <Hint>Finding you the best price on Maverick…</Hint>;
   if (error || out == null)
     return <Hint>We couldn&apos;t price that swap right now. Try again.</Hint>;
